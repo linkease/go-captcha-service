@@ -9,7 +9,7 @@ import (
 )
 
 func TestMemoryCache(t *testing.T) {
-	cache := NewMemoryCache("TEST_KEY:", 1*time.Second, 500*time.Millisecond)
+	cache := NewMemoryCache("TEST_KEY:", 100*time.Millisecond, 20*time.Millisecond)
 	defer cache.Stop()
 
 	t.Run("SetAndGet", func(t *testing.T) {
@@ -25,7 +25,7 @@ func TestMemoryCache(t *testing.T) {
 		err := cache.SetCache(context.Background(), "key2", "value2")
 		assert.NoError(t, err)
 
-		time.Sleep(1100 * time.Millisecond)
+		time.Sleep(120 * time.Millisecond)
 
 		value, err := cache.GetCache(context.Background(), "key2")
 		assert.NoError(t, err)
@@ -36,11 +36,18 @@ func TestMemoryCache(t *testing.T) {
 		err := cache.SetCache(context.Background(), "key3", "value3")
 		assert.NoError(t, err)
 
-		time.Sleep(600 * time.Millisecond)
-
-		cache.mu.RLock()
-		_, exists := cache.items["key3"]
-		cache.mu.RUnlock()
-		assert.False(t, exists)
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for {
+			cache.mu.RLock()
+			_, exists := cache.items["TEST_KEY:key3"]
+			cache.mu.RUnlock()
+			if !exists {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("expired cache item was not cleaned up")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
 }

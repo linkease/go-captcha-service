@@ -3,65 +3,42 @@ package server
 import (
 	"context"
 	"testing"
-	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/stretchr/testify/assert"
-	"github.com/wenlng/go-captcha-service/internal/common"
-	"github.com/wenlng/go-captcha-service/internal/config"
-	"github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha"
-	"go.uber.org/zap"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	"github.com/wenlng/go-captcha-service/internal/cache"
 	"github.com/wenlng/go-captcha-service/proto"
 )
 
-func TestCacheServer(t *testing.T) {
-	mr, err := miniredis.Run()
-	assert.NoError(t, err)
-	defer mr.Close()
-
-	ttl := time.Duration(10) * time.Second
-	cleanInt := time.Duration(30) * time.Second
-	cacheClient := cache.NewMemoryCache("TEST_CAPTCHA_DATA:", ttl, cleanInt)
-	defer cacheClient.Close()
-
-	dc := &config.DynamicConfig{Config: config.DefaultConfig()}
-	cnf := dc.Get()
-	captDCfg := &config2.DynamicCaptchaConfig{Config: config2.DefaultConfig()}
-
-	logger, err := zap.NewProduction()
-	assert.NoError(t, err)
-
-	captcha, err := gocaptcha.Setup(captDCfg)
-	assert.NoError(t, err)
-
-	svcCtx := &common.SvcContext{
-		Cache:   cacheClient,
-		Config:  &cnf,
-		Logger:  logger,
-		Captcha: captcha,
-	}
+func TestGRPCCaptchaRoundTrip(t *testing.T) {
+	svcCtx := newServerContextForTest(t)
 	server := NewGoCaptchaServer(svcCtx)
 
-	t.Run("GetData", func(t *testing.T) {
-		req := &proto.GetDataRequest{
-			Type: proto.GoCaptchaType_GoCaptchaTypeClick,
-		}
-		resp, err := server.GetData(context.Background(), req)
-		assert.NoError(t, err)
-		assert.Equal(t, 200, resp.Code)
-	})
+	created, err := server.GetData(context.Background(), &proto.GetDataRequest{Id: "click-default-ch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.CaptchaKey == "" || created.Id != "click-default-ch" {
+		t.Fatalf("unexpected response: %+v", created)
+	}
 
-	t.Run("GetData_Miss", func(t *testing.T) {
-		req := &proto.GetDataRequest{
-			Type: -1,
-		}
-		_, err := server.GetData(context.Background(), req)
-		assert.Error(t, err)
-		assert.Equal(t, codes.NotFound, status.Code(err))
-		//assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	checked, err := server.CheckData(context.Background(), &proto.CheckDataRequest{
+		Id: "click-default-ch", CaptchaKey: created.CaptchaKey,
+		Value: answerForServerCaptcha(t, svcCtx, created.CaptchaKey),
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked.Data != "ok" {
+		t.Fatalf("correct answer was rejected: %+v", checked)
+	}
+}
+
+func TestGRPCGetDataValidatesID(t *testing.T) {
+	server := NewGoCaptchaServer(newServerContextForTest(t))
+	missing, err := server.GetData(context.Background(), &proto.GetDataRequest{})
+	if err != nil || missing.Message != "missing id parameter" {
+		t.Fatalf("unexpected missing-id response: %+v, %v", missing, err)
+	}
+	unknown, err := server.GetData(context.Background(), &proto.GetDataRequest{Id: "does-not-exist"})
+	if err != nil || unknown.Message != "captcha type not found" {
+		t.Fatalf("unexpected unknown-id response: %+v, %v", unknown, err)
+	}
 }

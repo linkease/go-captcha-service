@@ -8,95 +8,99 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/stretchr/testify/assert"
 	"github.com/wenlng/go-captcha-service/internal/cache"
 	"github.com/wenlng/go-captcha-service/internal/common"
 	"github.com/wenlng/go-captcha-service/internal/config"
 	"github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha"
-	config2 "github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha/config"
+	gocaptchaconfig "github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha/config"
 	"github.com/wenlng/go-captcha/v2/click"
 	"go.uber.org/zap"
 )
 
-func TestCacheLogic(t *testing.T) {
-	mr, err := miniredis.Run()
-	assert.NoError(t, err)
-	defer mr.Close()
-
-	ttl := time.Duration(10) * time.Second
-	cleanInt := time.Duration(30) * time.Second
-	cacheClient := cache.NewMemoryCache("TEST_CAPTCHA_DATA:", ttl, cleanInt)
-	defer cacheClient.Close()
-
-	dc := &config.DynamicConfig{Config: config.DefaultConfig()}
-	cdc := &config2.DynamicCaptchaConfig{Config: config2.DefaultConfig()}
-
-	logger, err := zap.NewProduction()
-	assert.NoError(t, err)
-
-	captcha, err := gocaptcha.Setup(cdc)
-	assert.NoError(t, err)
-
-	svcCtx := &common.SvcContext{
-		CacheMgr:      cacheClient,
-		DynamicConfig: dc,
-		Logger:        logger,
-		Captcha:       captcha,
+func newClickLogicForTest(t *testing.T) (*ClickCaptLogic, *cache.CacheManager) {
+	t.Helper()
+	cacheMgr, err := cache.NewCacheManager(&cache.CacheMgrParams{
+		Type: cache.CacheTypeMemory, KeyPrefix: "TEST_CAPTCHA_DATA:",
+		Ttl: time.Minute, CleanInt: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	logic := NewClickCaptLogic(svcCtx)
+	captcha, err := gocaptcha.Setup(&gocaptchaconfig.DynamicCaptchaConfig{Config: gocaptchaconfig.DefaultConfig()})
+	if err != nil {
+		cacheMgr.Close()
+		t.Fatal(err)
+	}
+	svcCtx := &common.SvcContext{
+		CacheMgr: cacheMgr, DynamicConfig: config.DefaultDynamicConfig(),
+		Logger: zap.NewNop(), Captcha: captcha,
+	}
+	return NewClickCaptLogic(svcCtx), cacheMgr
+}
 
-	t.Run("GetData", func(t *testing.T) {
-		_, err := logic.GetData(context.Background(), "dd")
-		assert.NoError(t, err)
-	})
+func answerForClickCaptcha(t *testing.T, cacheMgr *cache.CacheManager, key string) string {
+	t.Helper()
+	raw, err := cacheMgr.GetCache().GetCache(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached cache.CaptCacheData
+	if err := json.Unmarshal([]byte(raw), &cached); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cached.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dots map[int]*click.Dot
+	if err := json.Unmarshal(data, &dots); err != nil {
+		t.Fatal(err)
+	}
+	points := make([]string, 0, len(dots)*2)
+	for i := 0; i < len(dots); i++ {
+		dot := dots[i]
+		points = append(points, strconv.Itoa(dot.X+dot.Width/2), strconv.Itoa(dot.Y+dot.Height/2))
+	}
+	return strings.Join(points, ",")
+}
 
-	t.Run("GetData_Miss", func(t *testing.T) {
-		_, err := logic.GetData(context.Background(), "dd")
-		assert.Error(t, err)
-	})
+func TestClickCaptchaRoundTripWithMemoryCache(t *testing.T) {
+	logic, cacheMgr := newClickLogicForTest(t)
+	defer cacheMgr.Close()
 
-	t.Run("CheckData", func(t *testing.T) {
-		data, err := logic.GetData(context.Background(), "dd")
-		assert.NoError(t, err)
+	data, err := logic.GetData(context.Background(), "click-default-ch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.CaptchaKey == "" {
+		t.Fatal("captcha key is empty")
+	}
 
-		cacheData, err := svcCtx.CacheMgr.GetCache(context.Background(), data.CaptchaKey)
-		assert.NoError(t, err)
+	ok, err := logic.CheckData(context.Background(), data.CaptchaKey, answerForClickCaptcha(t, cacheMgr, data.CaptchaKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("correct click answer was rejected")
+	}
+}
 
-		var dct map[int]*click.Dot
-		err = json.Unmarshal([]byte(cacheData), &dct)
-		assert.NoError(t, err)
+func TestClickCaptchaRejectsUnknownTypeAndWrongAnswer(t *testing.T) {
+	logic, cacheMgr := newClickLogicForTest(t)
+	defer cacheMgr.Close()
 
-		var dots []string
-		for i := 0; i < len(dct); i++ {
-			dot := dct[i]
-			dots = append(dots, strconv.Itoa(dot.X), strconv.Itoa(dot.Y))
-		}
-
-		dotStr := strings.Join(dots, ",")
-		result, err := logic.CheckData(context.Background(), data.CaptchaKey, dotStr)
-		assert.NoError(t, err)
-		assert.Equal(t, true, result)
-	})
-
-	t.Run("CheckData_MISS", func(t *testing.T) {
-		data, err := logic.GetData(context.Background(), "dd")
-		assert.NoError(t, err)
-
-		cacheData, err := svcCtx.CacheMgr.GetCache(context.Background(), data.CaptchaKey)
-		assert.NoError(t, err)
-
-		var dct map[int]*click.Dot
-		err = json.Unmarshal([]byte(cacheData), &dct)
-		assert.NoError(t, err)
-
-		var dots = []string{
-			"111",
-			"222",
-		}
-		dotStr := strings.Join(dots, ",")
-		result, err := logic.CheckData(context.Background(), data.CaptchaKey, dotStr)
-		assert.NoError(t, err)
-		assert.Equal(t, false, result)
-	})
+	if _, err := logic.GetData(context.Background(), "does-not-exist"); err == nil {
+		t.Fatal("unknown captcha type must fail")
+	}
+	data, err := logic.GetData(context.Background(), "click-default-ch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := logic.CheckData(context.Background(), data.CaptchaKey, "0,0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("wrong click answer was accepted")
+	}
 }

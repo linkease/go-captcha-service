@@ -307,10 +307,13 @@ func setupLoggerLevel(logger *zap.Logger, level string) {
 // setupHealthCheck performs a health check on HTTP and gRPC servers
 func setupHealthCheck(httpAddr, grpcAddr string) error {
 	resp, err := http.Get("http://" + httpAddr + "/status/health")
-	if err != nil || resp.StatusCode != http.StatusNotFound {
+	if err != nil {
 		return fmt.Errorf("HTTP health check failed: %v", err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP health check failed: unexpected status %s", resp.Status)
+	}
 
 	conn, err := net.DialTimeout("tcp", grpcAddr, 1*time.Second)
 	if err != nil {

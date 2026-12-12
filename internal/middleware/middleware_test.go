@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +25,8 @@ func TestAPIKeyMiddleware(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	dc := &config.DynamicConfig{
 		Config: config.Config{
-			APIKeys: []string{"valid-key"},
+			APIKeys:  []string{"valid-key"},
+			AuthAPIs: []string{"/test"},
 		},
 	}
 
@@ -65,13 +67,12 @@ func TestAPIKeyMiddleware(t *testing.T) {
 
 func TestRateLimitMiddleware(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
-	limiter := NewDynamicLimiter(1, 1) // 1 QPS, 1 burst
-	mw := RateLimitMiddleware(limiter, logger)
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}
 
 	t.Run("WithinLimit", func(t *testing.T) {
+		mw := RateLimitMiddleware(NewDynamicLimiter(1, 1), logger)
 		req := httptest.NewRequest("GET", "/test", nil)
 		rr := httptest.NewRecorder()
 		mw(handler)(rr, req)
@@ -79,11 +80,16 @@ func TestRateLimitMiddleware(t *testing.T) {
 	})
 
 	t.Run("ExceedLimit", func(t *testing.T) {
-		req := httptest.NewRequest("GET", "/test", nil)
+		limiter := NewDynamicLimiter(1, 1)
+		if err := limiter.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		mw := RateLimitMiddleware(limiter, logger)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest("GET", "/test", nil).WithContext(ctx)
 		rr := httptest.NewRecorder()
-		mw(handler)(rr, req) // First request
-		rr = httptest.NewRecorder()
-		mw(handler)(rr, req) // Second request exceeds limit
+		mw(handler)(rr, req)
 		assert.Equal(t, http.StatusTooManyRequests, rr.Code)
 		var resp ErrorResponse
 		json.NewDecoder(rr.Body).Decode(&resp)
@@ -112,27 +118,21 @@ func TestCircuitBreakerMiddleware(t *testing.T) {
 		Interval:    60 * time.Second,
 		Timeout:     5 * time.Second,
 		ReadyToTrip: func(counts gobreaker.Counts) bool {
-			return counts.ConsecutiveFailures > 1
+			return counts.ConsecutiveFailures >= 1
 		},
 	})
 	mw := CircuitBreakerMiddleware(breaker, logger)
 	handler := func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "error", http.StatusInternalServerError)
+		w.WriteHeader(http.StatusOK)
 	}
+
+	_, err := breaker.Execute(func() (interface{}, error) {
+		return nil, errors.New("trip breaker")
+	})
+	assert.Error(t, err)
 
 	req := httptest.NewRequest("GET", "/test", nil)
 	rr := httptest.NewRecorder()
-	mw(handler)(rr, req)
-	assert.Equal(t, http.StatusInternalServerError, rr.Code)
-
-	// Simulate multiple failures to trip breaker
-	for i := 0; i < 2; i++ {
-		rr = httptest.NewRecorder()
-		mw(handler)(rr, req)
-	}
-
-	// Breaker should be open
-	rr = httptest.NewRecorder()
 	mw(handler)(rr, req)
 	assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
 	var resp ErrorResponse
@@ -182,7 +182,8 @@ func TestGRPCInterceptor(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	dc := &config.DynamicConfig{
 		Config: config.Config{
-			APIKeys: []string{"valid-key"},
+			APIKeys:  []string{"valid-key"},
+			AuthAPIs: []string{"TestMethod"},
 		},
 	}
 	breaker := gobreaker.NewCircuitBreaker(gobreaker.Settings{

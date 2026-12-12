@@ -53,7 +53,7 @@ func (s *GrpcServer) GetData(ctx context.Context, req *proto.GetDataRequest) (*p
 	resp := &proto.GetDataResponse{Code: 0}
 	var err error
 
-	var data = &adapt.CaptData{}
+	var data *adapt.CaptData
 
 	id := req.GetId()
 	if id == "" {

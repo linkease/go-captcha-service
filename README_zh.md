@@ -251,7 +251,7 @@ PM2 是 Node.js 进程守护管理工具，可用于管理 Go 服务，提供进
     EXPOSE 8080 50051
     
     HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["/app/go-captcha-service", "--health-check"] || exit 1
+    CMD ["/app/go-captcha-service", "--health-check=true"]
     
     CMD ["/app/go-captcha-service"]
    ```
@@ -1158,9 +1158,8 @@ server {
 
 - 验证码生成：验证图片、形状和密钥有效性。
 - 验证逻辑：测试不同输入的处理。
-- 服务发现：模拟 Etcd/Nacos/Zookeeper/Consul。
-- 缓存：测试 Memory/Redis/Etcd/Memcache。
-- 动态配置：测试 Etcd|Nacos|Zookeeper|Consul 配置更新。
+- 默认测试和 `docker-compose.yml` 使用内存缓存，不需要任何外部服务。
+- Redis、Etcd、Memcache 保留为可选适配器，测试时不要求对应服务在线。
 
 
 <br/>

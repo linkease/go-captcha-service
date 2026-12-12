@@ -238,7 +238,7 @@ PM2 is a Node.js process manager that can manage Go services, providing process 
     EXPOSE 8080 50051
     
     HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["/app/go-captcha-service", "--health-check"] || exit 1
+    CMD ["/app/go-captcha-service", "--health-check=true"]
     
     CMD ["/app/go-captcha-service"]
    ```
@@ -1131,9 +1131,8 @@ Hot-reloadable fields in `config.json` include:
 
 - CAPTCHA Generation: Verify image, shape, and key validity.
 - Verification Logic: Test handling of different inputs.
-- Service Discovery: Simulate Etcd/Nacos/Zookeeper/Consul.
-- Caching: Test Memory/Redis/Etcd/Memcache.
-- Dynamic Configuration: Test Etcd|Nacos|Zookeeper|Consul configuration updates.
+- Default tests and `docker-compose.yml` use the in-memory cache and require no external services.
+- Redis, Etcd, and Memcache remain optional adapters and are tested without requiring live servers.
 
 <br/>
 <br/>

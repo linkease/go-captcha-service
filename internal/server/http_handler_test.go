@@ -2,98 +2,81 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
-
-	"github.com/alicebob/miniredis/v2"
-	"github.com/stretchr/testify/assert"
-	"github.com/wenlng/go-captcha-service/internal/config"
-	"github.com/wenlng/go-captcha-service/internal/middleware"
-	"github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha"
-	"go.uber.org/zap"
-
-	"github.com/wenlng/go-captcha-service/internal/cache"
 )
 
-func TestHTTPHandlers(t *testing.T) {
-	mr, err := miniredis.Run()
-	assert.NoError(t, err)
-	defer mr.Close()
-
-	ttl := time.Duration(10) * time.Second
-	cleanInt := time.Duration(30) * time.Second
-	cacheClient := cache.NewMemoryCache("TEST_CAPTCHA_DATA:", ttl, cleanInt)
-	defer cacheClient.Close()
-
-	dc := &config.DynamicConfig{Config: config.DefaultConfig()}
-	cnf := dc.Get()
-
-	logger, err := zap.NewProduction()
-	assert.NoError(t, err)
-
-	captcha, err := gocaptcha.Setup()
-	assert.NoError(t, err)
-
-	svcCtx := &base.SvcContext{
-		Cache:   cacheClient,
-		Config:  &cnf,
-		Logger:  logger,
-		Captcha: captcha,
+func TestHTTPHealthHandler(t *testing.T) {
+	handlers := NewHTTPHandlers(newServerContextForTest(t))
+	recorder := httptest.NewRecorder()
+	handlers.HealthStatusHandler(recorder, httptest.NewRequest(http.MethodGet, "/status/health", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("unexpected status: %d", recorder.Code)
 	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response["code"] != float64(http.StatusOK) || response["message"] != "success" {
+		t.Fatalf("unexpected response: %v", response)
+	}
+}
+
+func TestHTTPCaptchaRoundTrip(t *testing.T) {
+	svcCtx := newServerContextForTest(t)
 	handlers := NewHTTPHandlers(svcCtx)
+	createdRecorder := httptest.NewRecorder()
+	handlers.GetDataHandler(createdRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/public/get-data?id=click-default-ch", nil))
+	if createdRecorder.Code != http.StatusOK {
+		t.Fatalf("unexpected create status %d: %s", createdRecorder.Code, createdRecorder.Body.String())
+	}
+	var created struct {
+		Data struct {
+			CaptchaKey string `json:"captcha_key"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(createdRecorder.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Data.CaptchaKey == "" {
+		t.Fatal("captcha key is empty")
+	}
 
-	t.Run("GetDataHandler", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/get-data?key=key1", nil)
-		rr := httptest.NewRecorder()
-		handlers.GetDataHandler(rr, req)
-
-		assert.Equal(t, http.StatusOK, rr.Code)
-		var resp map[string]string
-		json.Unmarshal(rr.Body.Bytes(), &resp)
-		fmt.Println(resp)
-		assert.Equal(t, "value1", resp["value"])
+	body, err := json.Marshal(map[string]string{
+		"id": "click-default-ch", "captchaKey": created.Data.CaptchaKey,
+		"value": answerForServerCaptcha(t, svcCtx, created.Data.CaptchaKey),
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkedRecorder := httptest.NewRecorder()
+	handlers.CheckDataHandler(checkedRecorder, httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", bytes.NewReader(body)))
+	if checkedRecorder.Code != http.StatusOK {
+		t.Fatalf("unexpected check status %d: %s", checkedRecorder.Code, checkedRecorder.Body.String())
+	}
+	var checked map[string]interface{}
+	if err := json.Unmarshal(checkedRecorder.Body.Bytes(), &checked); err != nil {
+		t.Fatal(err)
+	}
+	if checked["data"] != "ok" {
+		t.Fatalf("correct answer was rejected: %v", checked)
+	}
+}
 
-	t.Run("ReadHandler_Miss", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/read?key=nonexistent", nil)
-		rr := httptest.NewRecorder()
-		handlers.GetDataHandler(rr, req)
+func TestHTTPHandlersRejectInvalidRequests(t *testing.T) {
+	handlers := NewHTTPHandlers(newServerContextForTest(t))
 
-		assert.Equal(t, http.StatusNotFound, rr.Code)
-		var resp middleware.ErrorResponse
-		json.Unmarshal(rr.Body.Bytes(), &resp)
-		assert.Contains(t, resp.Message, "cache miss")
-	})
+	missingID := httptest.NewRecorder()
+	handlers.GetDataHandler(missingID, httptest.NewRequest(http.MethodGet, "/api/v1/public/get-data", nil))
+	if missingID.Code != http.StatusBadRequest {
+		t.Fatalf("missing id returned %d", missingID.Code)
+	}
 
-	t.Run("CheckDataHandler", func(t *testing.T) {
-		reqBody, _ := json.Marshal(map[string]string{"key": "key2", "value": "value2"})
-		req := httptest.NewRequest(http.MethodPost, "/write", bytes.NewReader(reqBody))
-		rr := httptest.NewRecorder()
-		handlers.CheckDataHandler(rr, req)
-
-		assert.Equal(t, http.StatusOK, rr.Code)
-		var resp map[string]string
-		json.Unmarshal(rr.Body.Bytes(), &resp)
-		assert.Equal(t, "success", resp["status"])
-
-		value, err := cacheClient.GetCache(context.Background(), "key2")
-		assert.NoError(t, err)
-		assert.Equal(t, "value2", value)
-	})
-
-	t.Run("WriteHandler_InvalidBody", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/write", bytes.NewReader([]byte("invalid")))
-		rr := httptest.NewRecorder()
-		handlers.CheckDataHandler(rr, req)
-
-		assert.Equal(t, http.StatusBadRequest, rr.Code)
-		var resp middleware.ErrorResponse
-		json.Unmarshal(rr.Body.Bytes(), &resp)
-		assert.Equal(t, "invalid request body", resp.Message)
-	})
+	invalidBody := httptest.NewRecorder()
+	handlers.CheckDataHandler(invalidBody, httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", bytes.NewBufferString("invalid")))
+	if invalidBody.Code != http.StatusBadRequest {
+		t.Fatalf("invalid body returned %d", invalidBody.Code)
+	}
 }
