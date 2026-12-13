@@ -65,6 +65,94 @@ func TestHTTPCaptchaRoundTrip(t *testing.T) {
 	}
 }
 
+func TestHTTPDragDefaultRoundTripAndStatus(t *testing.T) {
+	svcCtx := newServerContextForTest(t)
+	handlers := NewHTTPHandlers(svcCtx)
+	createdRecorder := httptest.NewRecorder()
+	handlers.GetDataHandler(createdRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/public/get-data?id=drag-default", nil))
+	if createdRecorder.Code != http.StatusOK {
+		t.Fatalf("unexpected create status %d: %s", createdRecorder.Code, createdRecorder.Body.String())
+	}
+	var created struct {
+		Code int `json:"code"`
+		Data struct {
+			CaptchaKey        string `json:"captcha_key"`
+			MasterImageBase64 string `json:"master_image_base64"`
+			ThumbImageBase64  string `json:"thumb_image_base64"`
+			MasterWidth       int    `json:"master_width"`
+			MasterHeight      int    `json:"master_height"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(createdRecorder.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Code != http.StatusOK || created.Data.CaptchaKey == "" || created.Data.MasterImageBase64 == "" || created.Data.ThumbImageBase64 == "" || created.Data.MasterWidth <= 0 || created.Data.MasterHeight <= 0 {
+		t.Fatalf("incomplete drag response: %+v", created)
+	}
+
+	body, err := json.Marshal(map[string]string{
+		"id": "drag-default", "captchaKey": created.Data.CaptchaKey,
+		"value": answerForServerSlideCaptcha(t, svcCtx, created.Data.CaptchaKey),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkedRecorder := httptest.NewRecorder()
+	handlers.CheckDataHandler(checkedRecorder, httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", bytes.NewReader(body)))
+	var checked map[string]interface{}
+	if err := json.Unmarshal(checkedRecorder.Body.Bytes(), &checked); err != nil {
+		t.Fatal(err)
+	}
+	if checkedRecorder.Code != http.StatusOK || checked["data"] != "ok" {
+		t.Fatalf("correct drag answer was rejected: %d %v", checkedRecorder.Code, checked)
+	}
+
+	statusRecorder := httptest.NewRecorder()
+	handlers.CheckStatusHandler(statusRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/public/check-status?captchaKey="+created.Data.CaptchaKey, nil))
+	var status map[string]interface{}
+	if err := json.Unmarshal(statusRecorder.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["data"] != "ok" {
+		t.Fatalf("successful drag status was not retained: %v", status)
+	}
+}
+
+func TestHTTPDragDefaultFailureIsTerminal(t *testing.T) {
+	svcCtx := newServerContextForTest(t)
+	handlers := NewHTTPHandlers(svcCtx)
+	createdRecorder := httptest.NewRecorder()
+	handlers.GetDataHandler(createdRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/public/get-data?id=drag-default", nil))
+	var created struct {
+		Data struct {
+			CaptchaKey string `json:"captcha_key"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(createdRecorder.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(value string) string {
+		body, err := json.Marshal(map[string]string{"id": "drag-default", "captchaKey": created.Data.CaptchaKey, "value": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		handlers.CheckDataHandler(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", bytes.NewReader(body)))
+		var response map[string]interface{}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response["data"].(string)
+	}
+	if got := check("-100,-100"); got != "failure" {
+		t.Fatalf("invalid drag proof = %q", got)
+	}
+	if got := check(answerForServerSlideCaptcha(t, svcCtx, created.Data.CaptchaKey)); got != "failure" {
+		t.Fatalf("terminal failed challenge was accepted: %q", got)
+	}
+}
+
 func TestHTTPHandlersRejectInvalidRequests(t *testing.T) {
 	handlers := NewHTTPHandlers(newServerContextForTest(t))
 

@@ -14,6 +14,7 @@ import (
 	"github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha"
 	gocaptchaconfig "github.com/wenlng/go-captcha-service/internal/pkg/gocaptcha/config"
 	"github.com/wenlng/go-captcha/v2/click"
+	"github.com/wenlng/go-captcha/v2/slide"
 	"go.uber.org/zap"
 )
 
@@ -35,6 +36,27 @@ func newServerContextForTest(t *testing.T) *common.SvcContext {
 		CacheMgr: cacheMgr, DynamicConfig: config.DefaultDynamicConfig(),
 		Logger: zap.NewNop(), Captcha: captcha,
 	}
+}
+
+func answerForServerSlideCaptcha(t *testing.T, svcCtx *common.SvcContext, key string) string {
+	t.Helper()
+	raw, err := svcCtx.CacheMgr.GetCache().GetCache(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached cache.CaptCacheData
+	if err := json.Unmarshal([]byte(raw), &cached); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cached.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block slide.Block
+	if err := json.Unmarshal(data, &block); err != nil {
+		t.Fatal(err)
+	}
+	return strconv.Itoa(block.X) + "," + strconv.Itoa(block.Y)
 }
 
 func answerForServerCaptcha(t *testing.T, svcCtx *common.SvcContext, key string) string {
