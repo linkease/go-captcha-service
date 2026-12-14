@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -150,6 +151,75 @@ func TestHTTPDragDefaultFailureIsTerminal(t *testing.T) {
 	}
 	if got := check(answerForServerSlideCaptcha(t, svcCtx, created.Data.CaptchaKey)); got != "failure" {
 		t.Fatalf("terminal failed challenge was accepted: %q", got)
+	}
+}
+
+func TestHTTPCaptchaFractionalCoordinatesAndInvalidProof(t *testing.T) {
+	for _, captchaID := range []string{"drag-default", "click-default-ch"} {
+		t.Run(captchaID, func(t *testing.T) {
+			svcCtx := newServerContextForTest(t)
+			handlers := NewHTTPHandlers(svcCtx)
+			create := func() (string, string) {
+				t.Helper()
+				created := httptest.NewRecorder()
+				handlers.GetDataHandler(created, httptest.NewRequest(http.MethodGet, "/api/v1/public/get-data?id="+captchaID, nil))
+				if created.Code != http.StatusOK {
+					t.Fatalf("create status = %d", created.Code)
+				}
+				var response struct {
+					Data struct {
+						CaptchaKey string `json:"captcha_key"`
+					} `json:"data"`
+				}
+				if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				if response.Data.CaptchaKey == "" {
+					t.Fatal("missing captcha key")
+				}
+				answer := answerForServerSlideCaptcha(t, svcCtx, response.Data.CaptchaKey)
+				if captchaID == "click-default-ch" {
+					answer = answerForServerCaptcha(t, svcCtx, response.Data.CaptchaKey)
+				}
+				return response.Data.CaptchaKey, answer
+			}
+			check := func(key, value string) string {
+				t.Helper()
+				body, err := json.Marshal(map[string]string{"id": captchaID, "captchaKey": key, "value": value})
+				if err != nil {
+					t.Fatal(err)
+				}
+				checked := httptest.NewRecorder()
+				handlers.CheckDataHandler(checked, httptest.NewRequest(http.MethodPost, "/api/v1/public/check-data", bytes.NewReader(body)))
+				if checked.Code != http.StatusOK {
+					t.Fatalf("check status = %d", checked.Code)
+				}
+				var response struct {
+					Data string `json:"data"`
+				}
+				if err := json.Unmarshal(checked.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				return response.Data
+			}
+
+			key, answer := create()
+			parts := strings.Split(answer, ",")
+			parts[0] += ".5"
+			if result := check(key, strings.Join(parts, ",")); result != "ok" {
+				t.Fatalf("fractional coordinate rejected: %s", result)
+			}
+
+			key, answer = create()
+			parts = strings.Split(answer, ",")
+			parts[0] = "NaN"
+			if result := check(key, strings.Join(parts, ",")); result != "failure" {
+				t.Fatalf("malformed coordinate accepted: %s", result)
+			}
+			if result := check(key, answer); result != "failure" {
+				t.Fatalf("failed challenge was reused: %s", result)
+			}
+		})
 	}
 }
 

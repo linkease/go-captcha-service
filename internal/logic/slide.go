@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/wenlng/go-captcha-service/internal/adapt"
@@ -158,9 +157,11 @@ func (cl *SlideCaptLogic) CheckData(ctx context.Context, key string, dots string
 
 	ret := false
 	if 2 == len(src) {
-		sx, _ := strconv.Atoi(src[0])
-		sy, _ := strconv.Atoi(src[1])
-		ret = slide.Validate(sx, sy, dct.X, dct.Y, 4)
+		sx, validX := parseCaptchaCoordinate(src[0])
+		sy, validY := parseCaptchaCoordinate(src[1])
+		if validX && validY {
+			ret = slide.Validate(sx, sy, dct.X, dct.Y, 4)
+		}
 	}
 
 	if ret {

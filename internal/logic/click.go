@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/wenlng/go-captcha-service/internal/adapt"
@@ -159,8 +158,12 @@ func (cl *ClickCaptLogic) CheckData(ctx context.Context, key string, dots string
 			dot := dct[i]
 			j := i * 2
 			k := i*2 + 1
-			sx, _ := strconv.Atoi(src[j])
-			sy, _ := strconv.Atoi(src[k])
+			sx, validX := parseCaptchaCoordinate(src[j])
+			sy, validY := parseCaptchaCoordinate(src[k])
+			if !validX || !validY {
+				ret = false
+				break
+			}
 			ret = click.Validate(sx, sy, dot.X, dot.Y, dot.Width, dot.Height, 0)
 			if !ret {
 				break
